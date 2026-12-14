@@ -1,53 +1,68 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
-// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
+// Keyboard input for roguelike: arrow keys for movement, other keys for actions
+export const ACTION_MOVE = 1;
+export const ACTION_WAIT = 2;
+export const ACTION_RESTART = 4;
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+const MOVE_KEYS = {
+  'ArrowUp': { dx: 0, dy: -1 },
+  'ArrowDown': { dx: 0, dy: 1 },
+  'ArrowLeft': { dx: -1, dy: 0 },
+  'ArrowRight': { dx: 1, dy: 0 },
+  'KeyW': { dx: 0, dy: -1 },
+  'KeyS': { dx: 0, dy: 1 },
+  'KeyA': { dx: -1, dy: 0 },
+  'KeyD': { dx: 1, dy: 0 },
+  'Numpad8': { dx: 0, dy: -1 },
+  'Numpad2': { dx: 0, dy: 1 },
+  'Numpad4': { dx: -1, dy: 0 },
+  'Numpad6': { dx: 1, dy: 0 },
+  'Numpad7': { dx: -1, dy: -1 },
+  'Numpad9': { dx: 1, dy: -1 },
+  'Numpad1': { dx: -1, dy: 1 },
+  'Numpad3': { dx: 1, dy: 1 },
+  'Numpad5': { dx: 0, dy: 0 }
+};
 
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
+const WAIT_KEYS = new Set(['Space', 'Period', 'Numpad5']);
+const RESTART_KEYS = new Set(['KeyR']);
 
 export function createInput(target) {
-  let left = false;
-  let right = false;
+  let moveQueue = null;
   let actions = 0;
-
+  
   window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
-    event.preventDefault();
+    if (MOVE_KEYS[event.code]) {
+      moveQueue = MOVE_KEYS[event.code];
+      event.preventDefault();
+    } else if (WAIT_KEYS.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_WAIT;
+      event.preventDefault();
+    } else if (RESTART_KEYS.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_RESTART;
+      event.preventDefault();
+    }
   });
-  window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
-  });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
+  
   window.addEventListener('blur', () => {
-    left = false;
-    right = false;
+    moveQueue = null;
   });
+  
   target.addEventListener('pointerdown', () => {
-    actions |= ACTION_CONFIRM;
+    actions |= ACTION_WAIT;
   });
-
+  
   return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    direction() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
+    /** Returns {dx, dy} for movement, or null if no move queued. */
+    takeMove() {
+      const move = moveQueue;
+      moveQueue = null;
+      return move;
     },
     /** The one-shot presses since the last call, as ACTION_* flags. */
     takeActions() {
       const taken = actions;
       actions = 0;
       return taken;
-    },
+    }
   };
 }

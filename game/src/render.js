@@ -1,141 +1,156 @@
-// Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
-// is scaled to fit the window and centred, the margin filled with the backdrop colour. Flat
-// rectangles and circles, canvas text for the HUD and the panels. Text that holds a number is
-// rebuilt only when the number changes, so a frame allocates nothing.
-import { FIELD, FONT, LIVES, PALETTE } from './config.js';
-import { KIND_COIN } from './world.js';
-
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
-
-/** The panel's width; its height grows with its lines: room for the title, the lines and the prompt. */
-const PANEL = { width: 600, top: 134, line: 34, bottom: 70 };
-const LIFE_SIZE = 20;
-const LIFE_GAP = 8;
-
-function cachedLabel(prefix) {
-  let value = -1;
-  let text = '';
-  return function label(next) {
-    if (next !== value) {
-      value = next;
-      text = prefix + next;
-    }
-    return text;
-  };
-}
+// ASCII rendering to canvas
+import { REGION_W, REGION_H, TERRAIN } from './world.js';
 
 export function createRenderer(canvas) {
-  const context = canvas.getContext('2d');
-  const view = { scale: 1, x: 0, y: 0 };
-  const scoreLabel = cachedLabel('Score ');
-  const levelLabel = cachedLabel('Level ');
-  const finalLabel = cachedLabel('Score ');
-  const bestLabel = cachedLabel('Best ');
-
+  const ctx = canvas.getContext('2d');
+  let fontSize = 14;
+  let charWidth = 0;
+  let charHeight = 0;
+  let cols = 0;
+  let rows = 0;
+  
   function resize() {
-    const ratio = window.devicePixelRatio || 1;
-    const width = Math.round(window.innerWidth * ratio);
-    const height = Math.round(window.innerHeight * ratio);
-    canvas.width = width;
-    canvas.height = height;
-    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
-    view.x = (width - FIELD.width * view.scale) / 2;
-    view.y = (height - FIELD.height * view.scale) / 2;
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    
+    // Calculate font size to fit region with some padding
+    const maxFontByWidth = Math.floor(canvas.width / (REGION_W + 4));
+    const maxFontByHeight = Math.floor((canvas.height - 100) / (REGION_H + 2));
+    fontSize = Math.max(8, Math.min(20, maxFontByWidth, maxFontByHeight));
+    
+    ctx.font = `${fontSize}px monospace`;
+    ctx.textBaseline = 'top';
+    
+    // Measure character dimensions
+    const metrics = ctx.measureText('█');
+    charWidth = Math.ceil(metrics.width);
+    charHeight = fontSize + 2;
+    
+    cols = Math.floor(canvas.width / charWidth);
+    rows = Math.floor(canvas.height / charHeight);
   }
-
-  const fonts = new Map();
-  function text(value, x, y, size, color, align) {
-    if (!fonts.has(size)) fonts.set(size, `${size}px ${FONT}`);
-    context.font = fonts.get(size);
-    context.fillStyle = color;
-    context.textAlign = align;
-    context.fillText(value, x, y);
+  
+  function drawTile(ch, x, y, color = '#ccc') {
+    ctx.fillStyle = color;
+    ctx.fillText(ch, x * charWidth, y * charHeight);
   }
-
-  function drawField(state) {
-    context.fillStyle = PALETTE.sky;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    context.fillStyle = PALETTE.ground;
-    context.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
-
-    const items = state.items;
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      if (item.kind === KIND_COIN) {
-        context.fillStyle = PALETTE.coin;
-        context.beginPath();
-        context.arc(item.x + item.width / 2, item.y + item.height / 2, item.width / 2, 0, Math.PI * 2);
-        context.fill();
-      } else {
-        context.fillStyle = PALETTE.block;
-        context.fillRect(item.x, item.y, item.width, item.height);
+  
+  function getTerrainColor(tile) {
+    switch (tile) {
+      case TERRAIN.WALL: return '#555';
+      case TERRAIN.FLOOR: return '#888';
+      case TERRAIN.DOOR: return '#ffaa00';
+      case TERRAIN.CHANGED: return '#00ff88';
+      case TERRAIN.PLAYER: return '#ffffff';
+      case TERRAIN.ENEMY: return '#ff4444';
+      case TERRAIN.ITEM: return '#ffff00';
+      case TERRAIN.RELIC: return '#00ffff';
+      case TERRAIN.CURSE: return '#ff00ff';
+      case TERRAIN.BEAST: return '#ff8800';
+      case TERRAIN.CLUE: return '#88ffff';
+      default: return '#ccc';
+    }
+  }
+  
+  function getFeatureColor(feature) {
+    switch (feature.type) {
+      case 'enemy': return '#ff4444';
+      case 'beast': return '#ff8800';
+      case 'gear': return '#ffff00';
+      case 'clue': return '#88ffff';
+      case 'relic': return '#00ffff';
+      case 'curse': return '#ff00ff';
+      default: return '#ffffff';
+    }
+  }
+  
+  return {
+    resize,
+    clear() {
+      ctx.fillStyle = '#0a0a0a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    },
+    drawRegion(region, world) {
+      const map = region.map;
+      const player = region.player;
+      const features = region.features;
+      
+      // Draw map
+      for (let y = 0; y < REGION_H; y++) {
+        for (let x = 0; x < REGION_W; x++) {
+          const tile = map[y][x];
+          if (tile !== TERRAIN.WALL || region.explored.has(`${x},${y}`)) {
+            const ch = tile === TERRAIN.WALL && !region.explored.has(`${x},${y}`) ? ' ' : tile;
+            const color = getTerrainColor(ch);
+            drawTile(ch, x, y, color);
+          }
+        }
       }
+      
+      // Draw features
+      for (const feature of features) {
+        if (region.explored.has(`${feature.x},${feature.y}`) || 
+            (player && Math.abs(player.x - feature.x) < 8 && Math.abs(player.y - feature.y) < 6)) {
+          const ch = feature.type === 'enemy' ? TERRAIN.ENEMY :
+                     feature.type === 'beast' ? TERRAIN.BEAST :
+                     feature.type === 'gear' ? TERRAIN.ITEM :
+                     feature.type === 'clue' ? TERRAIN.CLUE :
+                     feature.type === 'relic' ? TERRAIN.RELIC :
+                     feature.type === 'curse' ? TERRAIN.CURSE : '?';
+          drawTile(ch, feature.x, feature.y, getFeatureColor(feature));
+        }
+      }
+      
+      // Draw player
+      if (player) {
+        drawTile(TERRAIN.PLAYER, player.x, player.y, '#ffffff');
+      }
+      
+      // Draw explored fog
+      for (let y = 0; y < REGION_H; y++) {
+        for (let x = 0; x < REGION_W; x++) {
+          if (!region.explored.has(`${x},${y}`)) {
+            ctx.fillStyle = 'rgba(0,0,0,0.7)';
+            ctx.fillRect(x * charWidth, y * charHeight, charWidth, charHeight);
+          }
+        }
+      }
+    },
+    drawUI(world) {
+      const ui = document.getElementById('ui');
+      if (!ui) return;
+      
+      const region = world.regions[world.currentRegion];
+      const player = region.player;
+      
+      document.getElementById('ui-seed').textContent = `Seed: ${world.seed}  |  Region: ${world.currentRegion + 1}/9 (${region.type})`;
+      document.getElementById('ui-region').textContent = `Position: ${player ? `${player.x},${player.y}` : '—'}  |  HP: ${player ? player.hp : 0}/${player ? player.maxHp : 0}`;
+      
+      const questNames = { relic: 'Recover the Relic', curse: 'Break the Curse', beast: 'Drive Out the Beast' };
+      document.getElementById('ui-quest').textContent = `Quest: ${questNames[world.quest.type]}  ${world.quest.complete ? '✓ COMPLETE' : ''}`;
+      
+      const clue = world.regions[world.clueRegion]?.features?.find(f => f.type === 'clue');
+      document.getElementById('ui-clue').textContent = clue ? `Clue: ${clue.text}` : 'Clue: Search the early regions...';
+      
+      const gearText = world.gear.length > 0 ? world.gear.map(g => `${g.name} (${g.type})`).join(', ') : 'None';
+      document.getElementById('ui-gear').textContent = `Gear: ${gearText}`;
+      
+      document.getElementById('ui-message').textContent = world.messageLog[0] || '';
+    },
+    drawGameOver(victory, message) {
+      ctx.fillStyle = 'rgba(0,0,0,0.85)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      
+      ctx.fillStyle = victory ? '#00ff88' : '#ff4444';
+      ctx.font = `${Math.max(24, fontSize * 2)}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillText(victory ? 'VICTORY' : 'DEFEAT', canvas.width / 2, canvas.height / 2 - 40);
+      
+      ctx.fillStyle = '#ccc';
+      ctx.font = `${fontSize}px monospace`;
+      ctx.fillText(message, canvas.width / 2, canvas.height / 2 + 10);
+      ctx.fillText('Press R to restart', canvas.width / 2, canvas.height / 2 + 40);
+      ctx.textAlign = 'start';
     }
-
-    const player = state.player;
-    // Blink while invulnerable after a hit: hidden on every other tenth of a second.
-    if (player.invulnerable === 0 || Math.floor(player.invulnerable * 10) % 2 === 1) {
-      context.fillStyle = PALETTE.player;
-      context.fillRect(player.x, player.y, player.width, player.height);
-    }
-  }
-
-  function drawHud(state) {
-    context.textBaseline = 'top';
-    text(scoreLabel(state.score), 24, 20, 28, PALETTE.text, 'left');
-    text(levelLabel(state.level), FIELD.width / 2, 20, 28, PALETTE.text, 'center');
-    const firstLife = FIELD.width - 24 - LIVES * (LIFE_SIZE + LIFE_GAP) + LIFE_GAP;
-    text('Lives', firstLife - 12, 20, 28, PALETTE.text, 'right');
-    for (let life = 0; life < LIVES; life += 1) {
-      context.fillStyle = life < state.lives ? PALETTE.player : PALETTE.ground;
-      context.fillRect(firstLife + life * (LIFE_SIZE + LIFE_GAP), 24, LIFE_SIZE, LIFE_SIZE);
-    }
-  }
-
-  function drawPanel(title, lines, prompt) {
-    const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
-    const x = (FIELD.width - PANEL.width) / 2;
-    const y = (FIELD.height - height) / 2;
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, PANEL.width, height);
-    context.textBaseline = 'alphabetic';
-    text(title, FIELD.width / 2, y + 78, 48, PALETTE.text, 'center');
-    for (let index = 0; index < lines.length; index += 1) {
-      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 22, PALETTE.muted, 'center');
-    }
-    text(prompt, FIELD.width / 2, y + height - 40, 24, PALETTE.coin, 'center');
-  }
-
-  const TITLE_LINES = ['Dodge the red blocks. Catch the gold coins.', 'Move with ← → or A D.  Pause with P.', ''];
-  const PAUSED_LINES = ['The blocks will wait for you.'];
-  const OVER_LINES = ['', ''];
-
-  /** Paint one frame: the field, then the HUD or a panel for the screen the game is on. */
-  function draw(state, screen, best) {
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawField(state);
-    if (screen === SCREEN_TITLE) {
-      TITLE_LINES[2] = bestLabel(best);
-      drawPanel('Block Dodger', TITLE_LINES, 'Press Space or click to start');
-      return;
-    }
-    drawHud(state);
-    if (screen === SCREEN_PAUSED) drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
-    else if (screen === SCREEN_OVER) {
-      OVER_LINES[0] = finalLabel(state.score);
-      OVER_LINES[1] = bestLabel(best);
-      drawPanel('Game over', OVER_LINES, 'Press Space or click to play again');
-    }
-  }
-
-  resize();
-  window.addEventListener('resize', resize);
-  return { draw };
+  };
 }

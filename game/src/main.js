@@ -1,17 +1,12 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
+// Boot and main loop for When the Mountain Calls
+// ?seed=N fixes the world. ?shot=start|play|end|victory (with &seed=N) stages that scene for screenshots.
+import { createRNG } from './rng.js';
+import { generateWorld, getCurrentRegion, changeRegion, TERRAIN } from './world.js';
+import { tryMove, addMessage } from './player.js';
+import { createInput, ACTION_WAIT, ACTION_RESTART } from './input.js';
+import { createRenderer } from './render.js';
+import { stageShot } from './screenshots.js';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
 const MAX_FRAME = 0.25;
 
 const params = new URLSearchParams(window.location.search);
@@ -21,30 +16,16 @@ const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() 
 
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
+const world = generateWorld(seed);
 const renderer = createRenderer(canvas);
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
-
 function runShot(name) {
-  const scene = stageShot(name, world);
+  const scene = stageShot(name, world, renderer);
   let painted = 0;
   function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
+    renderer.clear();
+    renderer.drawRegion(scene.region, world);
+    renderer.drawUI(world);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -54,79 +35,93 @@ function runShot(name) {
 
 function runGame() {
   const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
   let last = performance.now();
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
+  let accumulator = 0;
+  let waitingForInput = true;
+  
   function announce(message) {
     status.textContent = message;
+    addMessage(world, message);
   }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
-  }
-
-  function handleActions() {
+  
+  function handleTurn() {
+    if (world.gameOver) return;
+    
+    const move = input.takeMove();
     const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
+    
+    if (actions & ACTION_RESTART) {
+      location.reload();
       return;
     }
-    const events = world.step(STEP, input.direction(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
+    
+    if (move) {
+      const result = tryMove(world, move.dx, move.dy);
+      world.turn++;
+      
+      if (result.event === 'door') {
+        changeRegion(world, result.targetRegion);
+        announce(`You pass through to the ${world.regions[result.targetRegion].type}.`);
+      } else if (result.event === 'gear') {
+        announce(`Acquired ${result.gear.name}!`);
+      } else if (result.event === 'clue') {
+        announce(`Clue found: ${result.text}`);
+      } else if (result.event === 'relic') {
+        // handled in tryMove
+      } else if (result.event === 'curse') {
+        // handled in tryMove
+      } else if (result.event === 'beast' || result.event === 'victory') {
+        // handled in tryMove
+      } else if (result.event === 'combat') {
+        if (world.gameOver) {
+          announce('You have fallen. The mountain claims another.');
+        }
+      } else if (result.moved) {
+        // Normal movement
+        const region = getCurrentRegion(world);
+        const feature = region.features.find(f => f.x === region.player.x && f.y === region.player.y);
+        if (feature && feature.type === 'clue') {
+          announce(`Clue: ${feature.text}`);
+        }
+      }
+      
+      waitingForInput = false;
+    } else if (actions & ACTION_WAIT) {
+      world.turn++;
+      waitingForInput = false;
+    }
+    
+    // Check win condition
+    if (world.victory && !world.gameOver) {
+      world.gameOver = true;
+      announce('The mountain\'s call is answered. You emerge victorious!');
+    }
   }
-
+  
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
+    
+    if (!world.gameOver) {
+      accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+      last = now;
+      
+      // Turn-based: wait for input
+      if (waitingForInput) {
+        handleTurn();
       }
-    } else {
-      accumulator = 0;
     }
-    renderer.draw(world.state, screen, best);
+    
+    renderer.clear();
+    const region = getCurrentRegion(world);
+    renderer.drawRegion(region, world);
+    renderer.drawUI(world);
+    
+    if (world.gameOver) {
+      renderer.drawGameOver(world.victory, world.victory ? 'The mountain\'s call is answered.' : 'You have fallen. The mountain claims another.');
+    }
   }
-
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Block Dodger. Press Space or click to start.');
+  
+  announce('The mountain calls. Nine regions lie ahead. Use arrow keys to move. Space to wait. R to restart.');
   requestAnimationFrame(frame);
 }
 
